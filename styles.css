@@ -330,3 +330,7 @@ svg.i { width: 24px; height: 24px; display: block; }
 .plan-row .money.pct { flex: 0 0 92px; padding: 0 12px 0 0; }
 .two-btn { display: flex; gap: 8px; }
 .two-btn .btn { flex: 1; }
+.goal + .goal { border-top: 1px solid var(--border); padding-top: 12px; }
+.goal .top b { overflow-wrap: anywhere; }
+.goal-btns { display: flex; gap: 8px; margin-top: 8px; }
+.btn.sm { padding: 8px 14px; font-size: 0.85rem; }

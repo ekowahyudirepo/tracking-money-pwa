@@ -72,7 +72,7 @@ function uuid() {
 
 let transactions = store.load('kk.tx', []);
 const defaultCats = () => ({ EXPENSE: BASE_CATEGORIES.EXPENSE.slice(), INCOME: BASE_CATEGORIES.INCOME.slice() });
-const defaultSettings = () => ({ budget: 0, dailyLimit: 0, openingBalance: 0, theme: 'system', cats: defaultCats(), plans: {}, savings: [] });
+const defaultSettings = () => ({ budget: 0, dailyLimit: 0, openingBalance: 0, theme: 'system', cats: defaultCats(), plans: {}, savings: [], goals: [] });
 let settings = (() => {
   const stored = store.load('kk.settings', {});
   const base = defaultSettings();
@@ -94,6 +94,7 @@ function normalizeSettings(st) {
   st.openingBalance = Math.max(0, Number(st.openingBalance) || 0);
   st.plans = cleanPlans(st.plans);
   st.savings = cleanSavings(st.savings);
+  st.goals = cleanGoals(st.goals);
   if (!st.cats) {
     // Migrasi dari versi lama: kategori bawaan + kategori kustom ("Lainnya" tetap di akhir)
     const c = st.customCats || {};
@@ -113,7 +114,7 @@ function catsFromServer(obj) {
   return normalizeSettings({ customCats: obj || {} }).cats;
 }
 const catsChanged = () => JSON.stringify(settings.cats) !== JSON.stringify(defaultCats());
-const hasPlans = () => Object.keys(settings.plans).length > 0 || settings.savings.length > 0;
+const hasPlans = () => Object.keys(settings.plans).length > 0 || settings.savings.length > 0 || settings.goals.length > 0;
 const hasSettings = () => settings.budget > 0 || settings.openingBalance > 0 || settings.dailyLimit > 0 || settings.theme !== 'system' || catsChanged() || hasPlans();
 
 // Daftar kategori milik pengguna. `extra` = kategori transaksi lama yang sudah tidak ada di daftar (tetap ditampilkan saat mengubah transaksi).
@@ -548,7 +549,7 @@ function renderSettings() {
     '</div></div>' +
 
     '<div class="card"><h2>Data</h2>' +
-    '<div class="muted small" style="margin-bottom:12px">Total ' + transactions.length + ' transaksi tersimpan di perangkat ini. Ekspor secara berkala sebagai cadangan. CSV hanya berisi transaksi, tanpa anggaran per kategori dan tabungan.</div>' +
+    '<div class="muted small" style="margin-bottom:12px">Total ' + transactions.length + ' transaksi tersimpan di perangkat ini. Ekspor secara berkala sebagai cadangan. CSV hanya berisi transaksi, tanpa anggaran per kategori, tabungan, dan target.</div>' +
     '<div class="btns">' +
     '<button class="btn block" data-action="export">Ekspor semua data ke CSV</button>' +
     '<button class="btn outline block" data-action="import">Impor dari CSV</button>' +
@@ -562,7 +563,7 @@ function renderSettings() {
     (deferredInstall ? '<div style="margin-top:12px"><button class="btn" data-action="install">Pasang aplikasi</button></div>' : '') +
     '</div>' +
 
-    '<div class="card"><h2>Tentang</h2><div>KeuanganKu versi web 1.2</div>' +
+    '<div class="card"><h2>Tentang</h2><div>KeuanganKu versi web 1.3</div>' +
     '<div class="muted small">' + (CLOUD && user
       ? 'Data disimpan di akun kamu dan disalin ke perangkat ini supaya bisa dipakai offline.'
       : 'Data hanya disimpan di browser perangkat ini dan tidak dikirim ke server mana pun.') + '</div></div>' +
@@ -604,6 +605,7 @@ function closeSheet() {
   draft = null;
   planDraft = null;
   savingDraft = null;
+  goalDraft = null;
 }
 
 function renderSheet() {
@@ -855,12 +857,13 @@ document.addEventListener('click', (e) => {
     case 'import': $('#import-file').click(); break;
     case 'share': shareSummary(); break;
     case 'delete-all':
-      if (confirm('Hapus SEMUA transaksi, anggaran per kategori, dan catatan tabungan? Tindakan ini tidak bisa dibatalkan.')) {
+      if (confirm('Hapus SEMUA transaksi, anggaran per kategori, tabungan, dan target tabungan? Tindakan ini tidak bisa dibatalkan.')) {
         transactions = [];
         saveTx();
         queueWipe();
         settings.plans = {};
         settings.savings = [];
+        settings.goals = [];
         saveSettings();
         render();
         toast('Semua data dihapus');
@@ -1150,7 +1153,7 @@ async function flushOutbox() {
         budget: settings.budget || 0,
         daily_limit: settings.dailyLimit || 0,
         // Anggaran dan tabungan ikut di kolom JSON yang sama supaya skema database tidak perlu diubah
-        custom_categories: Object.assign({ v: 2 }, settings.cats, { plans: settings.plans, savings: settings.savings }),
+        custom_categories: Object.assign({ v: 2 }, settings.cats, { plans: settings.plans, savings: settings.savings, goals: settings.goals }),
         opening_balance: settings.openingBalance || 0,
         theme: settings.theme || 'system',
         updated_at: new Date().toISOString()
@@ -1209,6 +1212,11 @@ async function pullAll() {
         if (cc.plans) {
           settings.plans = cleanPlans(cc.plans);
           settings.savings = cleanSavings(cc.savings);
+          if (cc.goals) settings.goals = cleanGoals(cc.goals);
+          else if (settings.goals.length) {
+            outbox.settings = true; // versi 1.2 belum mengenal target: kirim ulang dari perangkat ini
+            saveOutbox();
+          }
         } else if (hasPlans()) {
           outbox.settings = true; // ditulis versi lama aplikasi: pertahankan data lokal dan kirim ulang
           saveOutbox();

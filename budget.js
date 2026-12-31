@@ -5,10 +5,13 @@
    Dimuat sebelum app.js; memakai helper global dari app.js saat dipanggil.
 
    settings.plans   = { 'YYYY-MM': { alloc: { Kategori: nominal }, withOpening, kept } }
-   settings.savings = [{ id, m: 'YYYY-MM' asal sisa ('' = pengambilan), date: 'YYYY-MM-DD', amount }]
+   settings.savings = [{ id, m: 'YYYY-MM' asal sisa ('' = langsung dari/ke saldo), date: 'YYYY-MM-DD', amount, g: id target (opsional) }]
      amount positif = masuk tabungan (mengurangi saldo), negatif = kembali ke saldo.
+   settings.goals   = [{ id, name, target, due: 'YYYY-MM-DD' (opsional) }]
    ========================================================= */
 
+const MAX_GOALS = 20;
+const MAX_GOAL_LEN = 30;
 const PIE_MAX = 7; // lebih dari ini digabung menjadi "Kategori lain"
 
 /* ---------- Data ---------- */
@@ -31,7 +34,16 @@ function cleanPlans(obj) {
 function cleanSavings(list) {
   return (Array.isArray(list) ? list : [])
     .filter((s) => s && s.id && /^\d{4}-\d{2}-\d{2}$/.test(s.date) && Math.trunc(Number(s.amount)))
-    .map((s) => ({ id: String(s.id), m: /^\d{4}-\d{2}$/.test(s.m) ? s.m : '', date: s.date, amount: Math.trunc(Number(s.amount)) }));
+    .map((s) => ({ id: String(s.id), m: /^\d{4}-\d{2}$/.test(s.m) ? s.m : '', date: s.date, amount: Math.trunc(Number(s.amount)), ...(s.g ? { g: String(s.g) } : {}) }));
+}
+function cleanGoals(list) {
+  return (Array.isArray(list) ? list : [])
+    .filter((g) => g && g.id && String(g.name || '').trim() && Number(g.target) > 0)
+    .slice(0, MAX_GOALS)
+    .map((g) => ({
+      id: String(g.id), name: String(g.name).trim().slice(0, MAX_GOAL_LEN), target: Math.floor(Number(g.target)),
+      ...(/^\d{4}-\d{2}-\d{2}$/.test(g.due) ? { due: g.due } : {})
+    }));
 }
 
 const planKey = (idx) => Math.floor(idx / 12) + '-' + pad((idx % 12) + 1);
@@ -58,6 +70,11 @@ function planFund(idx, withOpening) {
 }
 
 const savingsTotal = () => settings.savings.reduce((a, s) => a + s.amount, 0);
+// Tabungan dibagi per target; '' = tabungan umum (tanpa target, atau targetnya sudah dihapus)
+const goalOf = (id) => settings.goals.find((g) => g.id === id);
+const bucketOf = (s) => (s.g && goalOf(s.g) ? s.g : '');
+const bucketTotal = (id) => settings.savings.filter((s) => bucketOf(s) === id).reduce((a, s) => a + s.amount, 0);
+const bucketName = (id) => (id ? goalOf(id).name : 'Tabungan umum');
 const savedWhere = (test) => settings.savings.filter((s) => test(fromDateInput(s.date))).reduce((a, s) => a + s.amount, 0);
 const savedInMonth = (idx) => savedWhere((ms) => monthIndexOf(ms) === idx);
 const savedInDay = (key) => savedWhere((ms) => dayKey(ms) === key);
@@ -206,11 +223,45 @@ function savingsCard() {
   const rows = settings.savings.slice().sort((a, b) => b.date.localeCompare(a.date));
   return '<div class="card"><h2>Tabungan</h2><div class="big">' + fmtRp(total) + '</div>' +
     '<div class="small muted">Uang di tabungan dipisahkan dari saldo dan tidak dihitung sebagai pengeluaran.</div>' +
-    rows.map((s) => '<div class="cat-row"><span class="grow"><b>' + (s.amount > 0 ? 'Sisa ' + monthLabel(planKeyIndex(s.m || s.date.slice(0, 7))) : 'Diambil ke saldo') + '</b><small>' +
-      esc(new Date(fromDateInput(s.date)).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' })) + '</small></span>' +
+    (settings.goals.length && total > 0 ? '<div class="line"><span>Tabungan umum (tanpa target)</span><span>' + fmtRp(bucketTotal('')) + '</span></div>' : '') +
+    '<div class="two-btn" style="margin:12px 0"><button class="btn" data-action="put-saving" data-value="">Tambah</button>' +
+    (total > 0 ? '<button class="btn outline" data-action="take-saving" data-value="">Ambil</button>' : '') + '</div>' +
+    rows.map((s) => '<div class="cat-row"><span class="grow"><b>' + (s.amount < 0 ? 'Diambil ke saldo' : s.m ? 'Sisa ' + monthLabel(planKeyIndex(s.m)) : 'Dari saldo') + '</b><small>' +
+      esc(new Date(fromDateInput(s.date)).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }) + (settings.goals.length ? ' • ' + bucketName(bucketOf(s)) : '')) + '</small></span>' +
       '<span class="amt ' + (s.amount > 0 ? 'in' : 'out') + '">' + (s.amount > 0 ? '+' : '-') + fmtRp(Math.abs(s.amount)) + '</span>' +
-      '<button class="icon-btn sm" data-action="del-saving" data-value="' + esc(s.id) + '" aria-label="Batalkan catatan tabungan">' + icon('close') + '</button></div>').join('') +
-    (total > 0 ? '<div style="margin-top:12px"><button class="btn outline block" data-action="take-saving">Ambil dari tabungan</button></div>' : '') + '</div>';
+      (settings.goals.length ? '<button class="icon-btn sm" data-action="assign-saving" data-value="' + esc(s.id) + '" aria-label="Ubah target catatan ini">' + icon('edit') + '</button>' : '') +
+      '<button class="icon-btn sm" data-action="del-saving" data-value="' + esc(s.id) + '" aria-label="Batalkan catatan tabungan">' + icon('close') + '</button></div>').join('') + '</div>';
+}
+
+function goalNote(g, saved) {
+  const need = g.target - saved;
+  if (need <= 0) return 'Target tercapai';
+  let note = 'Kurang ' + fmtRp(need);
+  if (g.due) {
+    const label = new Date(fromDateInput(g.due)).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+    if (g.due < toDateInput(Date.now())) note += '. Tenggat ' + label + ' sudah lewat';
+    else {
+      const months = Math.max(1, monthIndexOf(fromDateInput(g.due)) - currentMonthIndex());
+      note += '. Tabung ' + fmtRp(Math.ceil(need / months)) + ' per bulan sampai ' + label;
+    }
+  }
+  return note;
+}
+
+function goalsCard() {
+  return '<div class="card"><h2>Target tabungan</h2>' +
+    (settings.goals.length ? '' : '<div class="small muted">Buat target, misalnya dana darurat Rp 10.000.000, lalu pantau progresnya.</div>') +
+    settings.goals.map((g) => {
+      const saved = bucketTotal(g.id);
+      const pct = Math.floor((saved / g.target) * 100);
+      const btn = (action, text) => '<button class="btn outline sm" data-action="' + action + '" data-value="' + esc(g.id) + '">' + text + '</button>';
+      return '<div class="cat goal"><div class="top"><b>' + esc(g.name) + '</b><span>' + pct + '%</span></div>' +
+        '<div class="progress" role="progressbar" aria-label="' + esc(g.name) + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.min(100, pct) + '"><div style="width:' + Math.min(100, (saved / g.target) * 100) + '%"></div></div>' +
+        '<div class="small cat-note">' + fmtRp(saved) + ' dari ' + fmtRp(g.target) + '</div>' +
+        '<div class="small muted">' + esc(goalNote(g, saved)) + '</div>' +
+        '<div class="goal-btns">' + btn('put-saving', 'Tabung') + (saved > 0 ? btn('take-saving', 'Ambil') : '') + btn('goal-edit', 'Ubah') + '</div></div>';
+    }).join('') +
+    '<div style="margin-top:16px"><button class="btn block" data-action="goal-new">Tambah target</button></div></div>';
 }
 
 // Pengingat di Beranda: sisa anggaran yang belum diputuskan
@@ -236,7 +287,7 @@ function renderBudget() {
       '<div class="line"><span>Pemasukan ' + monthLabel(idx) + '</span><span class="in">' + fmtRp(fund) + '</span></div>' +
       '<div class="muted small">Pilih kategori dan tentukan jatahnya. Setiap pengeluaran di kategori itu langsung mengurangi anggarannya.</div>' + legacy +
       '<div style="margin-top:12px"><button class="btn block" data-action="plan-edit">Buat anggaran</button></div></div>' +
-      savingsCard() + '</div>';
+      goalsCard() + savingsCard() + '</div>';
   }
   const entries = Object.keys(plan.alloc).map((c) => [c, plan.alloc[c]]).sort((a, b) => b[1] - a[1]);
   const pie = pieModel(entries, { name: 'Belum dibagi', value: free });
@@ -252,7 +303,7 @@ function renderBudget() {
     (free > 0 ? '<div class="small muted pie-rest">' + swatch('var(--c-rest)') + 'Belum dibagi. Warna lain dijelaskan di daftar kategori di bawah.</div>' : '') +
     '<div style="margin-top:12px"><button class="btn block" data-action="plan-edit">Ubah pembagian</button></div></div>' +
     '<div class="card"><h2>Anggaran per kategori</h2>' + budgetListHtml(idx, pie.colors) + '</div>' +
-    unbudgetedHtml(idx) + leftoverCard(idx) + savingsCard() + '</div>';
+    unbudgetedHtml(idx) + leftoverCard(idx) + goalsCard() + savingsCard() + '</div>';
 }
 
 /* ---------- Form pembagian anggaran ---------- */
@@ -315,38 +366,123 @@ function savePlan() {
 }
 
 /* ---------- Form tabungan ---------- */
-let savingDraft = null; // { idx } = dari sisa anggaran, { take: true } = ambil
+// mode 'left' = dari sisa anggaran bulan idx, 'put' = dari saldo, 'take' = ambil ke saldo; g = target ('' = umum)
+let savingDraft = null;
+
+function savingMax(d) {
+  if (d.mode === 'take') return bucketTotal(d.g);
+  return d.mode === 'left' ? Math.min(planLeft(d.idx), savable(d.idx)) : savable(currentMonthIndex());
+}
 
 function openSaving(d) {
+  if (d.mode === 'take' && !(bucketTotal(d.g) > 0)) {
+    const filled = settings.goals.find((g) => bucketTotal(g.id) > 0);
+    if (filled) d.g = filled.id;
+  }
+  const max = savingMax(d);
+  if (!(max > 0)) { toast(d.mode === 'put' ? 'Saldo tidak tersisa untuk ditabung' : 'Tidak ada sisa yang bisa dipindahkan'); return; }
   savingDraft = d;
-  d.max = d.take ? savingsTotal() : Math.min(planLeft(d.idx), savable(d.idx));
-  if (!(d.max > 0)) { savingDraft = null; toast('Tidak ada sisa yang bisa dipindahkan'); return; }
-  $('#sheet').innerHTML = '<h2>' + (d.take ? 'Ambil dari tabungan' : 'Jadikan tabungan') + '</h2>' +
-    '<div class="small muted">' + (d.take
-      ? 'Uang kembali ke saldo hari ini.'
-      : 'Sisa anggaran ' + monthLabel(d.idx) + ' dipindahkan dari saldo ke tabungan.' +
-        (d.max < planLeft(d.idx) ? ' Dibatasi saldo yang ada.' : '')) + ' Maksimal ' + fmtRp(d.max) + '.</div>' +
-    '<label class="field"><span>Nominal</span><div class="money">Rp&nbsp;<input id="saving-amt" data-money inputmode="numeric" autocomplete="off" value="' + (d.take ? '' : d.max.toLocaleString('id-ID')) + '"></div></label>' +
-    '<div class="actions"><button class="btn outline" data-action="sheet-cancel">Batal</button><button class="btn" data-action="saving-save">' + (d.take ? 'Ambil' : 'Tabung') + '</button></div>';
+  d.text = d.mode === 'left' ? max.toLocaleString('id-ID') : '';
+  renderSavingSheet();
   $('#overlay').hidden = false;
+}
+
+function renderSavingSheet() {
+  const d = savingDraft;
+  const max = savingMax(d);
+  const take = d.mode === 'take';
+  const buckets = [''].concat(settings.goals.map((g) => g.id)).filter((id) => !take || bucketTotal(id) > 0);
+  const info = take ? 'Uang kembali ke saldo hari ini.'
+    : d.mode === 'put' ? 'Uang dipindahkan dari saldo ke tabungan hari ini.'
+    : 'Sisa anggaran ' + monthLabel(d.idx) + ' dipindahkan dari saldo ke tabungan.' + (max < planLeft(d.idx) ? ' Dibatasi saldo yang ada.' : '');
+  $('#sheet').innerHTML = '<h2>' + (take ? 'Ambil dari tabungan' : d.mode === 'put' ? 'Tambah tabungan' : 'Jadikan tabungan') + '</h2>' +
+    '<div class="small muted">' + info + ' Maksimal ' + fmtRp(max) + '.</div>' +
+    (settings.goals.length ? '<div class="field"><span>' + (take ? 'Ambil dari' : 'Simpan ke') + '</span><div class="chips">' +
+      buckets.map((id) => chip(esc(bucketName(id)), 'saving-goal', esc(id), id === d.g)).join('') + '</div></div>' : '') +
+    '<label class="field"><span>Nominal</span><div class="money">Rp&nbsp;<input id="saving-amt" data-money inputmode="numeric" autocomplete="off" placeholder="0" value="' + d.text + '"></div></label>' +
+    '<div class="actions"><button class="btn outline" data-action="sheet-cancel">Batal</button><button class="btn" data-action="saving-save">' + (take ? 'Ambil' : 'Tabung') + '</button></div>';
 }
 
 function saveSaving() {
   const d = savingDraft;
+  const max = savingMax(d);
   const amount = parseMoney($('#saving-amt').value);
   if (!(amount > 0)) { toast('Isi nominal dulu'); return; }
-  if (amount > d.max) { toast('Maksimal ' + fmtRp(d.max)); return; }
-  const today = toDateInput(Date.now());
-  if (d.take) settings.savings.push({ id: newId(), m: '', date: today, amount: -amount });
-  else {
+  if (amount > max) { toast('Maksimal ' + fmtRp(max)); return; }
+  const goal = goalOf(d.g);
+  const before = bucketTotal(d.g);
+  const entry = { id: newId(), m: '', date: toDateInput(Date.now()), amount: d.mode === 'take' ? -amount : amount };
+  if (d.mode === 'left') {
     // Dicatat di akhir bulan asalnya, supaya saldo akhir bulan itu sudah tanpa uang tabungan
     const last = planKey(d.idx) + '-' + pad(daysInMonth(d.idx));
-    settings.savings.push({ id: newId(), m: planKey(d.idx), date: last < today ? last : today, amount });
+    entry.m = planKey(d.idx);
+    if (last < entry.date) entry.date = last;
   }
+  if (goal) entry.g = goal.id;
+  settings.savings.push(entry);
   saveSettings();
   closeSheet();
   render();
-  toast(d.take ? fmtRp(amount) + ' kembali ke saldo' : fmtRp(amount) + ' masuk tabungan');
+  toast(d.mode === 'take' ? fmtRp(amount) + ' kembali ke saldo'
+    : goal && before < goal.target && before + amount >= goal.target ? 'Selamat, target ' + goal.name + ' tercapai!'
+    : fmtRp(amount) + ' masuk ' + (goal ? goal.name : 'tabungan'));
+}
+
+/* ---------- Form target tabungan ---------- */
+let goalDraft = null; // { id } atau { id: null }
+
+function openGoal(id) {
+  const g = goalOf(id) || { name: '', target: 0, due: '' };
+  goalDraft = { id: id || null };
+  $('#sheet').innerHTML = '<h2>' + (id ? 'Ubah target' : 'Tambah target') + '</h2>' +
+    '<label class="field"><span>Nama target</span><input id="goal-name" type="text" maxlength="' + MAX_GOAL_LEN + '" autocomplete="off" placeholder="Dana darurat" value="' + esc(g.name) + '"></label>' +
+    '<label class="field"><span>Nominal target</span><div class="money">Rp&nbsp;<input id="goal-target" data-money inputmode="numeric" autocomplete="off" placeholder="0" value="' + (g.target ? g.target.toLocaleString('id-ID') : '') + '"></div></label>' +
+    '<label class="field"><span>Tenggat (opsional)</span><input id="goal-due" type="date" value="' + esc(g.due || '') + '"></label>' +
+    '<div class="actions">' + (id ? '<button class="btn danger" data-action="goal-del">Hapus</button>' : '') +
+    '<button class="btn outline" data-action="sheet-cancel">Batal</button><button class="btn" data-action="goal-save">Simpan</button></div>';
+  $('#overlay').hidden = false;
+}
+
+function saveGoal() {
+  const name = $('#goal-name').value.trim().replace(/\s+/g, ' ');
+  const target = parseMoney($('#goal-target').value);
+  const due = $('#goal-due').value;
+  if (!name) { toast('Tulis nama target dulu'); return; }
+  if (!(target > 0)) { toast('Isi nominal target dulu'); return; }
+  if (settings.goals.some((g) => g.id !== goalDraft.id && g.name.toLowerCase() === name.toLowerCase())) { toast('Nama target sudah ada'); return; }
+  const data = { id: goalDraft.id || newId(), name, target };
+  if (due) data.due = due;
+  // Bila target dihapus di perangkat lain saat form terbuka, target dibuat lagi
+  if (goalOf(data.id)) settings.goals = settings.goals.map((g) => (g.id === data.id ? data : g));
+  else settings.goals.push(data);
+  saveSettings();
+  closeSheet();
+  render();
+  toast('Target disimpan');
+}
+
+function openAssign(id) {
+  const s = settings.savings.find((x) => x.id === id);
+  if (!s) return;
+  $('#sheet').innerHTML = '<h2>Pindahkan catatan</h2><div class="small muted">Pilih target untuk ' + fmtRp(Math.abs(s.amount)) + ' ini.</div><div class="chips">' +
+    [''].concat(settings.goals.map((g) => g.id)).map((g) => '<button class="chip' + (g === bucketOf(s) ? ' active' : '') + '" data-action="assign-pick" data-id="' + esc(id) + '" data-value="' + esc(g) + '">' + esc(bucketName(g)) + '</button>').join('') +
+    '</div><div class="actions"><button class="btn outline" data-action="sheet-cancel">Batal</button></div>';
+  $('#overlay').hidden = false;
+}
+
+function assignSaving(id, g) {
+  const s = settings.savings.find((x) => x.id === id);
+  if (!s) { closeSheet(); return; }
+  const from = bucketOf(s);
+  if (from !== g) {
+    // Tidak boleh ada target (atau tabungan umum) yang isinya jadi minus
+    if (bucketTotal(from) - s.amount < 0 || bucketTotal(g) + s.amount < 0) { toast('Tidak bisa dipindahkan, isi tabungannya tidak cukup'); return; }
+    if (g) s.g = g; else delete s.g;
+    saveSettings();
+    toast('Dipindahkan ke ' + bucketName(g));
+  }
+  closeSheet();
+  render();
 }
 
 /* ---------- Petunjuk di form transaksi ---------- */
@@ -391,19 +527,42 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'plan-save': savePlan(); break;
-    case 'save-left': openSaving({ idx: Number(value) }); break;
+    case 'save-left': openSaving({ mode: 'left', idx: Number(value), g: '' }); break;
     case 'keep-left':
       settings.plans[planKey(Number(value))].kept = true;
       saveSettings();
       render();
       toast('Sisa anggaran tetap di saldo');
       break;
-    case 'take-saving': openSaving({ take: true }); break;
+    case 'put-saving': openSaving({ mode: 'put', g: value }); break;
+    case 'take-saving': openSaving({ mode: 'take', g: value }); break;
+    case 'saving-goal':
+      savingDraft.text = $('#saving-amt').value;
+      savingDraft.g = value;
+      renderSavingSheet();
+      break;
+    case 'assign-saving': openAssign(value); break;
+    case 'assign-pick': assignSaving(el.dataset.id, value); break;
+    case 'goal-new':
+      if (settings.goals.length >= MAX_GOALS) toast('Maksimal ' + MAX_GOALS + ' target');
+      else openGoal('');
+      break;
+    case 'goal-edit': openGoal(value); break;
+    case 'goal-save': saveGoal(); break;
+    case 'goal-del':
+      if (!confirm('Hapus target ini? Uangnya tetap ada di tabungan umum.')) break;
+      settings.savings.forEach((s) => { if (s.g === goalDraft.id) delete s.g; });
+      settings.goals = settings.goals.filter((g) => g.id !== goalDraft.id);
+      saveSettings();
+      closeSheet();
+      render();
+      toast('Target dihapus');
+      break;
     case 'saving-save': saveSaving(); break;
     case 'del-saving': {
       const s = settings.savings.find((x) => x.id === value);
       if (!s) break;
-      if (savingsTotal() - s.amount < 0) { toast('Tabungan ini sudah diambil sebagian. Batalkan pengambilannya dulu.'); break; }
+      if (bucketTotal(bucketOf(s)) - s.amount < 0) { toast('Tabungan ini sudah diambil sebagian. Batalkan pengambilannya dulu.'); break; }
       if (!confirm('Batalkan catatan tabungan ini? Saldo akan dihitung ulang.')) break;
       settings.savings = settings.savings.filter((x) => x.id !== value);
       saveSettings();
