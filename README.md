@@ -24,6 +24,8 @@ tetap berjalan tanpa internet, dan (opsional) menyinkronkan data ke semua perang
   </tr>
   <tr>
     <td align="center"><img src="docs/screenshots/kategori-kustom.png" width="220" alt="Kelola kategori"><br><sub>Kelola kategori</sub></td>
+    <td align="center"><img src="docs/screenshots/anggaran.png" width="220" alt="Anggaran per kategori"><br><sub>Pembagian pemasukan ke anggaran</sub></td>
+    <td align="center"><img src="docs/screenshots/statistik-pie.png" width="220" alt="Pie pengeluaran"><br><sub>Pie pengeluaran per kategori</sub></td>
   </tr>
 </table>
 
@@ -35,10 +37,12 @@ Tangkapan layar memakai data contoh.
 - **Beranda:** pilih tampilan **Bulanan** atau **Harian**, pindah antar bulan atau antar hari, pencarian, filter pemasukan/pengeluaran, riwayat dikelompokkan per hari. Tampilan harian menampilkan progress anggaran harian (dari batas harian, atau otomatis dari anggaran bulanan bila batas harian belum diisi). Pilihan tampilan diingat.
 - **Saldo berlanjut (tidak reset tiap bulan):** saldo akhir sebuah bulan (atau hari) otomatis menjadi saldo awal periode berikutnya. Isi **Saldo awal** di Pengaturan untuk uang yang sudah Anda punya sebelum mulai mencatat. Transaksi lama tidak diubah, hanya cara menghitung saldonya.
 - **Batas harian untuk sisa bulan** (tampilan Bulanan, bulan berjalan): menampilkan sisa hari di bulan itu (termasuk hari ini), **rekomendasi anggaran harian** (saldo saat ini dibagi sisa hari), dan saldo cukup untuk berapa hari bila memakai batas harian dari Pengaturan (lengkap dengan tanggal saldo habis).
-- **Anggaran bulanan** dengan progress bar yang berubah warna saat mendekati batas.
+- **Anggaran per kategori (tab Anggaran):** bagi pemasukan bulan itu ke kategori pilihan, dengan nominal atau persen. Setiap pengeluaran langsung mengurangi anggaran kategorinya. Ada pie pembagian dana, progress per kategori, salin anggaran bulan lalu, dan opsi menyertakan saldo awal bulan.
+- **Tabungan dari sisa anggaran:** mulai hari terakhir bulan, sisa anggaran bisa dijadikan tabungan atau dibiarkan di saldo. Tabungan dipisahkan dari saldo, tidak dihitung sebagai pengeluaran, dan bisa diambil lagi. Anggaran dan tabungan ikut tersinkron (di kolom `custom_categories`), tetapi tidak termasuk dalam ekspor CSV.
+- **Anggaran bulanan** (untuk bulan yang belum dibagi per kategori) dengan progress bar yang berubah warna saat mendekati batas.
 - **Batas pengeluaran harian:** kartu "hari ini", petunjuk sisa batas saat mengisi transaksi, peringatan saat melewati batas, dan penanda hari yang melewati batas. Ada saran batas dari anggaran bulanan.
 - **Kelola kategori (milik akun):** semua kategori, termasuk yang bawaan, bisa ditambah, diubah namanya, diurutkan, atau dihapus (pengeluaran dan pemasukan, minimal satu per jenis, maksimal 30 per jenis dan 20 karakter per nama). Mengubah nama ikut memperbarui transaksi lama; menghapus kategori tidak menghapus transaksi. Ada tombol untuk mengembalikan ke kategori bawaan. Daftar kategori disimpan per akun dan tersinkron antar perangkat; akun lain di perangkat yang sama tidak melihatnya.
-- **Statistik bulanan dan harian:** pilih Bulanan atau Harian. Tampilan harian berisi ringkasan hari (saldo awal/akhir, jumlah transaksi, pengeluaran terbesar, perbandingan dengan rata-rata harian bulan itu, sisa batas harian), grafik 7 hari terakhir, dan pengeluaran per kategori hari itu. Tampilan bulanan: ringkasan bulan, rasio tabungan, jumlah hari melewati batas, grafik 6 bulan, dan pengeluaran per kategori.
+- **Statistik bulanan dan harian:** pilih Bulanan atau Harian. Tampilan harian berisi ringkasan hari (saldo awal/akhir, jumlah transaksi, pengeluaran terbesar, perbandingan dengan rata-rata harian bulan itu, sisa batas harian), grafik 7 hari terakhir, dan pengeluaran per kategori hari itu. Tampilan bulanan: ringkasan bulan, rasio tabungan, jumlah hari melewati batas, grafik 6 bulan, dan pengeluaran per kategori. Keduanya memakai grafik pie yang bisa diketuk.
 - **Data:** ekspor dan impor CSV (format sama dengan versi Android), bagikan ringkasan bulanan.
 - **Tema:** terang, gelap, atau ikut sistem.
 - **Offline:** semua fitur tetap jalan tanpa internet.
@@ -91,6 +95,7 @@ publik yang tidak ada aktivitasnya selama 60 hari. Jika itu terjadi, aktifkan la
 ```
 index.html              halaman utama
 app.js                  logika aplikasi, antrean sinkronisasi, login
+budget.js               anggaran per kategori, tabungan, grafik pie
 styles.css              tampilan (terang dan gelap)
 config.js               konfigurasi Supabase (URL dan kunci publik)
 sw.js                   service worker (offline)
