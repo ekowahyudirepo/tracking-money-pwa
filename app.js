@@ -21,6 +21,7 @@ const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'S
 /* ---------- Ikon (satu warna, mengikuti warna teks) ---------- */
 const ICONS = {
   home: '<path d="M3 11.5 12 4l9 7.5V21h-6v-6H9v6H3z" fill="currentColor"/>',
+  wallet: '<path d="M4 6h14v3h3v10H4zM15 14h3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
   chart: '<path d="M4 13h4v7H4zM10 8h4v12h-4zM16 4h4v16h-4z" fill="currentColor"/>',
   settings: '<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/></g>',
   plus: '<path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>',
@@ -71,7 +72,7 @@ function uuid() {
 
 let transactions = store.load('kk.tx', []);
 const defaultCats = () => ({ EXPENSE: BASE_CATEGORIES.EXPENSE.slice(), INCOME: BASE_CATEGORIES.INCOME.slice() });
-const defaultSettings = () => ({ budget: 0, dailyLimit: 0, openingBalance: 0, theme: 'system', cats: defaultCats() });
+const defaultSettings = () => ({ budget: 0, dailyLimit: 0, openingBalance: 0, theme: 'system', cats: defaultCats(), plans: {}, savings: [] });
 let settings = (() => {
   const stored = store.load('kk.settings', {});
   const base = defaultSettings();
@@ -91,6 +92,8 @@ function cleanCatList(list) {
 }
 function normalizeSettings(st) {
   st.openingBalance = Math.max(0, Number(st.openingBalance) || 0);
+  st.plans = cleanPlans(st.plans);
+  st.savings = cleanSavings(st.savings);
   if (!st.cats) {
     // Migrasi dari versi lama: kategori bawaan + kategori kustom ("Lainnya" tetap di akhir)
     const c = st.customCats || {};
@@ -110,7 +113,8 @@ function catsFromServer(obj) {
   return normalizeSettings({ customCats: obj || {} }).cats;
 }
 const catsChanged = () => JSON.stringify(settings.cats) !== JSON.stringify(defaultCats());
-const hasSettings = () => settings.budget > 0 || settings.openingBalance > 0 || settings.dailyLimit > 0 || settings.theme !== 'system' || catsChanged();
+const hasPlans = () => Object.keys(settings.plans).length > 0 || settings.savings.length > 0;
+const hasSettings = () => settings.budget > 0 || settings.openingBalance > 0 || settings.dailyLimit > 0 || settings.theme !== 'system' || catsChanged() || hasPlans();
 
 // Daftar kategori milik pengguna. `extra` = kategori transaksi lama yang sudah tidak ada di daftar (tetap ditampilkan saat mengubah transaksi).
 function categoriesFor(type, extra) {
@@ -198,12 +202,12 @@ const monthItems = () => transactions.filter((t) => monthIndexOf(t.date) === ui.
 const dayItems = () => transactions.filter((t) => dayKey(t.date) === dayKey(ui.day));
 const viewItems = () => (ui.view === 'day' ? dayItems() : monthItems());
 
-// Saldo berlanjut: saldo awal (pengaturan) + semua transaksi sebelum periode yang dilihat
+// Saldo berlanjut: saldo awal (pengaturan) + semua transaksi sebelum periode yang dilihat - uang yang dipindah ke tabungan
 const netOf = (t) => (t.type === IN ? t.amount : -t.amount);
 const balanceBeforeMonth = (idx) => (settings.openingBalance || 0) +
-  transactions.filter((t) => monthIndexOf(t.date) < idx).reduce((a, t) => a + netOf(t), 0);
+  transactions.filter((t) => monthIndexOf(t.date) < idx).reduce((a, t) => a + netOf(t), 0) - savedWhere((ms) => monthIndexOf(ms) < idx);
 const balanceBeforeDay = (key) => (settings.openingBalance || 0) +
-  transactions.filter((t) => dayKey(t.date) < key).reduce((a, t) => a + netOf(t), 0);
+  transactions.filter((t) => dayKey(t.date) < key).reduce((a, t) => a + netOf(t), 0) - savedWhere((ms) => dayKey(ms) < key);
 function shiftDay(ms, n) {
   const d = new Date(ms);
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, 12, 0, 0).getTime();
@@ -259,37 +263,40 @@ function daySelector() {
 
 function summaryHtml(opening, income, expense) {
   const day = ui.view === 'day';
-  const closing = opening + income - expense;
+  const saved = day ? savedInDay(dayKey(ui.day)) : savedInMonth(ui.month);
+  const closing = opening + income - expense - saved;
   const period = day ? 'hari ini' : 'bulan ini';
   let extra = '';
   // Bulanan: anggaran bulanan. Harian: batas harian; jika belum diisi, turunan dari anggaran bulanan.
-  let cap = 0, capTitle = 'Anggaran pengeluaran', capNote = '';
+  let cap = 0, used = expense, capTitle = 'Anggaran pengeluaran', capNote = '';
   if (day) {
     capTitle = 'Anggaran harian';
     if (settings.dailyLimit > 0) cap = settings.dailyLimit;
-    else if (settings.budget > 0) {
-      cap = Math.floor(settings.budget / daysInMonth(monthIndexOf(ui.day)));
+    else if (monthBudget(monthIndexOf(ui.day)) > 0) {
+      cap = Math.floor(monthBudget(monthIndexOf(ui.day)) / daysInMonth(monthIndexOf(ui.day)));
       capNote = ' (dari anggaran bulanan)';
     }
   } else {
-    cap = settings.budget || 0;
+    cap = monthBudget(ui.month);
+    if (planTotal(ui.month) > 0) { capTitle = 'Anggaran per kategori'; used = budgetedSpent(ui.month); }
   }
   if (cap > 0) {
-    const ratio = expense / cap;
+    const ratio = used / cap;
     const cls = ratio >= 1 ? 'over' : ratio >= 0.8 ? 'warn' : '';
     extra =
       '<div class="budget">' +
-      '<div class="row-between"><span>' + capTitle + capNote + '</span><span>' + fmtCompact(expense) + ' / ' + fmtCompact(cap) + '</span></div>' +
+      '<div class="row-between"><span>' + capTitle + capNote + '</span><span>' + fmtCompact(used) + ' / ' + fmtCompact(cap) + '</span></div>' +
       '<div class="progress"><div class="' + cls + '" style="width:' + Math.min(100, Math.max(0, ratio * 100)) + '%"></div></div>' +
       '<div class="small" style="margin-top:4px;font-weight:600">' +
-      (expense <= cap ? 'Sisa ' + fmtRp(cap - expense) : 'Melebihi anggaran ' + fmtRp(expense - cap)) +
+      (used <= cap ? 'Sisa ' + fmtRp(cap - used) : 'Melebihi anggaran ' + fmtRp(used - cap)) +
       '</div></div>';
   }
   const title = day ? 'Saldo akhir ' + new Date(ui.day).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' })
                     : 'Saldo akhir ' + monthLabel(ui.month);
   return '<div class="card hero"><div class="lbl">' + esc(title) + '</div>' +
     '<div class="big">' + fmtRp(closing) + '</div>' +
-    '<div class="small opening">Saldo awal ' + (day ? 'hari' : 'bulan') + ': ' + fmtRp(opening) + '</div>' + extra + '</div>' +
+    '<div class="small opening">Saldo awal ' + (day ? 'hari' : 'bulan') + ': ' + fmtRp(opening) + '</div>' +
+    (saved ? '<div class="small opening">' + (saved > 0 ? 'Dipindah ke tabungan: ' : 'Diambil dari tabungan: ') + fmtRp(Math.abs(saved)) + '</div>' : '') + extra + '</div>' +
     '<div class="grid2">' +
     '<div class="card"><div class="lbl">Pemasukan ' + period + '</div><div class="val in">' + fmtRp(income) + '</div></div>' +
     '<div class="card"><div class="lbl">Pengeluaran ' + period + '</div><div class="val out">' + fmtRp(expense) + '</div></div>' +
@@ -377,7 +384,7 @@ function renderHome() {
   const opening = ui.view === 'day' ? balanceBeforeDay(dayKey(ui.day)) : balanceBeforeMonth(ui.month);
   return viewToggle() + (ui.view === 'day' ? daySelector() : monthSelector()) +
     summaryHtml(opening, sum(items, IN), sum(items, OUT)) +
-    (ui.view === 'month' ? projectionCard(opening + sum(items, IN) - sum(items, OUT)) : '') +
+    (ui.view === 'month' ? leftoverBanner() + projectionCard(opening + sum(items, IN) - sum(items, OUT) - savedInMonth(ui.month)) : '') +
     dailyCard() +
     '<div class="toolbar">' +
     '<div class="search"><input id="q" type="search" placeholder="Cari kategori atau catatan" value="' + esc(ui.query) + '" autocomplete="off"></div>' +
@@ -393,9 +400,10 @@ function catListHtml(expenses, totalOut, emptyText) {
   const byCat = {};
   expenses.forEach((t) => { byCat[t.category] = (byCat[t.category] || 0) + t.amount; });
   const cats = Object.keys(byCat).map((k) => [k, byCat[k]]).sort((a, b) => b[1] - a[1]);
-  return cats.length ? cats.map(([name, v]) => {
+  const pie = pieModel(cats);
+  return cats.length ? pieHtml(pie.parts, 'Pengeluaran per kategori') + cats.map(([name, v]) => {
     const pct = totalOut > 0 ? (v / totalOut) * 100 : 0;
-    return '<div class="cat"><div class="top"><b>' + esc(name) + '</b><span>' + fmtRp(v) + ' (' + Math.round(pct) + '%)</span></div>' +
+    return '<div class="cat"><div class="top"><b>' + swatch(pie.colors[name]) + esc(name) + '</b><span>' + fmtRp(v) + ' (' + Math.round(pct) + '%)</span></div>' +
       '<div class="progress"><div class="expense" style="width:' + pct + '%"></div></div></div>';
   }).join('') : '<div class="muted">' + emptyText + '</div>';
 }
@@ -444,7 +452,7 @@ function renderDayStats() {
   return viewToggle() + daySelector() + '<div class="stack">' +
     '<div class="card"><h2>Ringkasan hari</h2>' +
     '<div class="line"><span>Saldo awal</span><span>' + fmtRp(opening) + '</span></div>' +
-    '<div class="line"><span>Saldo akhir</span><span>' + fmtRp(opening + totalIn - totalOut) + '</span></div>' +
+    '<div class="line"><span>Saldo akhir</span><span>' + fmtRp(opening + totalIn - totalOut - savedInDay(key)) + '</span></div>' +
     '<div class="line"><span>Jumlah transaksi</span><span>' + items.length + '</span></div>' +
     '<div class="line"><span>Pemasukan</span><span class="in">' + fmtRp(totalIn) + '</span></div>' +
     '<div class="line"><span>Pengeluaran</span><span class="out">' + fmtRp(totalOut) + '</span></div>' +
@@ -471,10 +479,6 @@ function renderStats() {
   const totalIn = sum(items, IN);
   const totalOut = sum(items, OUT);
 
-  const byCat = {};
-  expenses.forEach((t) => { byCat[t.category] = (byCat[t.category] || 0) + t.amount; });
-  const cats = Object.keys(byCat).map((k) => [k, byCat[k]]).sort((a, b) => b[1] - a[1]);
-
   const series = [];
   for (let idx = ui.month - 5; idx <= ui.month; idx++) {
     const list = transactions.filter((t) => monthIndexOf(t.date) === idx);
@@ -487,6 +491,7 @@ function renderStats() {
   const avg = daysCounted > 0 ? Math.floor(totalOut / daysCounted) : 0;
   const biggest = expenses.reduce((m, t) => (!m || t.amount > m.amount ? t : m), null);
   const rate = totalIn > 0 ? Math.round(((totalIn - totalOut) / totalIn) * 100) + '%' : '-';
+  const saved = savedInMonth(ui.month);
 
   const dailyLim = settings.dailyLimit || 0;
   let overLine = '';
@@ -500,11 +505,12 @@ function renderStats() {
   return viewToggle() + monthSelector() + '<div class="stack">' +
     '<div class="card"><h2>Ringkasan ' + monthLabel(ui.month) + '</h2>' +
     '<div class="line"><span>Saldo awal bulan</span><span>' + fmtRp(balanceBeforeMonth(ui.month)) + '</span></div>' +
-    '<div class="line"><span>Saldo akhir bulan</span><span>' + fmtRp(balanceBeforeMonth(ui.month) + totalIn - totalOut) + '</span></div>' +
+    '<div class="line"><span>Saldo akhir bulan</span><span>' + fmtRp(balanceBeforeMonth(ui.month + 1)) + '</span></div>' +
     '<div class="line"><span>Jumlah transaksi</span><span>' + items.length + '</span></div>' +
     '<div class="line"><span>Rata-rata pengeluaran per hari</span><span>' + fmtRp(avg) + '</span></div>' +
     '<div class="line"><span>Pengeluaran terbesar</span><span>' + (biggest ? esc(biggest.category) + ' • ' + fmtRp(biggest.amount) : '-') + '</span></div>' +
-    '<div class="line"><span>Rasio tabungan</span><span>' + rate + '</span></div>' + overLine + '</div>' +
+    '<div class="line"><span>Rasio tabungan</span><span>' + rate + '</span></div>' +
+    (saved ? '<div class="line"><span>' + (saved > 0 ? 'Dipindah ke tabungan' : 'Diambil dari tabungan') + '</span><span>' + fmtRp(Math.abs(saved)) + '</span></div>' : '') + overLine + '</div>' +
 
     '<div class="card"><h2>6 bulan terakhir</h2>' +
     '<div class="legend"><span><i style="background:var(--in)"></i>Pemasukan</span><span><i style="background:var(--out)"></i>Pengeluaran</span></div>' +
@@ -514,12 +520,9 @@ function renderStats() {
     ).join('') + '</div></div>' +
 
     '<div class="card"><h2>Pengeluaran per kategori</h2>' +
-    (cats.length ? cats.map(([name, v]) => {
-      const pct = totalOut > 0 ? (v / totalOut) * 100 : 0;
-      return '<div class="cat"><div class="top"><b>' + esc(name) + '</b><span>' + fmtRp(v) + ' (' + Math.round(pct) + '%)</span></div>' +
-        '<div class="progress"><div class="expense" style="width:' + pct + '%"></div></div></div>';
-    }).join('') : '<div class="muted">Belum ada pengeluaran di bulan ini.</div>') +
-    '</div></div>';
+    catListHtml(expenses, totalOut, 'Belum ada pengeluaran di bulan ini.') + '</div>' +
+    (planTotal(ui.month) > 0 ? '<div class="card"><h2>Anggaran per kategori</h2>' + budgetListHtml(ui.month) + '</div>' : '') +
+    '</div>';
 }
 
 function renderSettings() {
@@ -531,7 +534,7 @@ function renderSettings() {
     (settings.openingBalance > 0 ? settings.openingBalance.toLocaleString('id-ID') : '') + '"></div></label>' +
     '<div style="margin-top:12px"><button class="btn" data-action="save-opening">Simpan saldo awal</button></div></div>' +
     '<div class="card"><h2>Anggaran bulanan</h2>' +
-    '<div class="muted small">Batas pengeluaran per bulan. Kosongkan atau isi 0 untuk menonaktifkan.</div>' +
+    '<div class="muted small">Batas pengeluaran per bulan. Dipakai untuk bulan yang belum dibagi per kategori di tab Anggaran. Kosongkan atau isi 0 untuk menonaktifkan.</div>' +
     '<label class="field"><span>Anggaran</span><div class="money">Rp&nbsp;<input id="budget-input" data-money inputmode="numeric" autocomplete="off" value="' +
     (settings.budget > 0 ? settings.budget.toLocaleString('id-ID') : '') + '"></div></label>' +
     '<div style="margin-top:12px"><button class="btn" data-action="save-budget">Simpan anggaran</button></div></div>' +
@@ -545,7 +548,7 @@ function renderSettings() {
     '</div></div>' +
 
     '<div class="card"><h2>Data</h2>' +
-    '<div class="muted small" style="margin-bottom:12px">Total ' + transactions.length + ' transaksi tersimpan di perangkat ini. Ekspor secara berkala sebagai cadangan.</div>' +
+    '<div class="muted small" style="margin-bottom:12px">Total ' + transactions.length + ' transaksi tersimpan di perangkat ini. Ekspor secara berkala sebagai cadangan. CSV hanya berisi transaksi, tanpa anggaran per kategori dan tabungan.</div>' +
     '<div class="btns">' +
     '<button class="btn block" data-action="export">Ekspor semua data ke CSV</button>' +
     '<button class="btn outline block" data-action="import">Impor dari CSV</button>' +
@@ -559,7 +562,7 @@ function renderSettings() {
     (deferredInstall ? '<div style="margin-top:12px"><button class="btn" data-action="install">Pasang aplikasi</button></div>' : '') +
     '</div>' +
 
-    '<div class="card"><h2>Tentang</h2><div>KeuanganKu versi web 1.1</div>' +
+    '<div class="card"><h2>Tentang</h2><div>KeuanganKu versi web 1.2</div>' +
     '<div class="muted small">' + (CLOUD && user
       ? 'Data disimpan di akun kamu dan disalin ke perangkat ini supaya bisa dipakai offline.'
       : 'Data hanya disimpan di browser perangkat ini dan tidak dikirim ke server mana pun.') + '</div></div>' +
@@ -576,10 +579,10 @@ function render() {
     return;
   }
   navEl.hidden = false;
-  app.innerHTML = ui.tab === 'home' ? renderHome() : ui.tab === 'stats' ? renderStats() : renderSettings();
+  app.innerHTML = ui.tab === 'home' ? renderHome() : ui.tab === 'budget' ? renderBudget() : ui.tab === 'stats' ? renderStats() : renderSettings();
   $('#fab').hidden = ui.tab !== 'home';
   $('#fab').innerHTML = icon('plus');
-  const tabs = [['home', 'Beranda', 'home'], ['stats', 'Statistik', 'chart'], ['settings', 'Pengaturan', 'settings']];
+  const tabs = [['home', 'Beranda', 'home'], ['budget', 'Anggaran', 'wallet'], ['stats', 'Statistik', 'chart'], ['settings', 'Pengaturan', 'settings']];
   $('#nav').innerHTML = tabs.map(([key, label, ic]) =>
     '<button data-action="tab" data-value="' + key + '"' + (ui.tab === key ? ' class="active" aria-current="page"' : '') + '>' +
     '<span class="pill">' + icon(ic) + '</span>' + label + '</button>'
@@ -599,6 +602,8 @@ function openSheet(tx) {
 function closeSheet() {
   $('#overlay').hidden = true;
   draft = null;
+  planDraft = null;
+  savingDraft = null;
 }
 
 function renderSheet() {
@@ -612,6 +617,7 @@ function renderSheet() {
     '</div>' +
     '<label class="field"><span>Nominal</span><div class="money">Rp&nbsp;<input id="f-amount" data-money inputmode="numeric" autocomplete="off" placeholder="0" value="' + esc(d.amountText) + '"></div></label>' +
     '<div id="f-limit" class="limit-hint small"></div>' +
+    '<div id="f-budget" class="limit-hint small"></div>' +
     '<div class="field"><span>Kategori</span><div class="chips">' +
     categoriesFor(d.type, d.category).map((c) => chip(esc(c), 'sheet-cat', esc(c), c === d.category)).join('') +
     '</div></div>' +
@@ -648,9 +654,13 @@ function saveSheet() {
   ui.day = dateMs;
   const lim = settings.dailyLimit || 0;
   const overLimit = d.type === OUT && lim > 0 && dayExpense(dayKey(dateMs), null) > lim;
+  const cap = d.type === OUT ? planOf(ui.month).alloc[d.category] : 0;
+  const overCat = cap ? (spentByCategory(ui.month)[d.category] || 0) - cap : 0;
   closeSheet();
   render();
-  toast(overLimit ? 'Tersimpan. Perhatian: pengeluaran hari itu melebihi batas harian ' + fmtRp(lim) : 'Transaksi disimpan');
+  toast(overCat > 0 ? 'Tersimpan. Anggaran ' + d.category + ' terlewati ' + fmtRp(overCat)
+    : d.type === IN && !d.id ? 'Pemasukan disimpan. Bagi ke anggaran di tab Anggaran.'
+    : overLimit ? 'Tersimpan. Perhatian: pengeluaran hari itu melebihi batas harian ' + fmtRp(lim) : 'Transaksi disimpan');
 }
 
 /* ---------- Input nominal ---------- */
@@ -757,7 +767,7 @@ function summaryText() {
   const byCat = {};
   items.filter((t) => t.type === OUT).forEach((t) => { byCat[t.category] = (byCat[t.category] || 0) + t.amount; });
   const cats = Object.keys(byCat).map((k) => [k, byCat[k]]).sort((a, b) => b[1] - a[1]);
-  let text = 'Ringkasan keuangan ' + monthLabel(ui.month) + '\nSaldo awal: ' + fmtRp(balanceBeforeMonth(ui.month)) + '\nPemasukan: ' + fmtRp(inc) + '\nPengeluaran: ' + fmtRp(exp) + '\nSaldo akhir: ' + fmtRp(balanceBeforeMonth(ui.month) + inc - exp);
+  let text = 'Ringkasan keuangan ' + monthLabel(ui.month) + '\nSaldo awal: ' + fmtRp(balanceBeforeMonth(ui.month)) + '\nPemasukan: ' + fmtRp(inc) + '\nPengeluaran: ' + fmtRp(exp) + '\nSaldo akhir: ' + fmtRp(balanceBeforeMonth(ui.month + 1));
   if (cats.length) text += '\n\nPengeluaran per kategori:\n' + cats.map(([k, v]) => '- ' + k + ': ' + fmtRp(v)).join('\n');
   return text;
 }
@@ -845,10 +855,13 @@ document.addEventListener('click', (e) => {
     case 'import': $('#import-file').click(); break;
     case 'share': shareSummary(); break;
     case 'delete-all':
-      if (confirm('Hapus SEMUA transaksi? Tindakan ini tidak bisa dibatalkan.')) {
+      if (confirm('Hapus SEMUA transaksi, anggaran per kategori, dan catatan tabungan? Tindakan ini tidak bisa dibatalkan.')) {
         transactions = [];
         saveTx();
         queueWipe();
+        settings.plans = {};
+        settings.savings = [];
+        saveSettings();
         render();
         toast('Semua data dihapus');
       }
@@ -882,6 +895,7 @@ document.addEventListener('click', (e) => {
       transactions.forEach((t) => {
         if (t.type === type && t.category === old) { t.category = name; queueUpsert(t.id); n++; }
       });
+      if (type === OUT) renameInPlans(old, name);
       if (n) saveTx();
       saveSettings();
       render();
@@ -991,7 +1005,7 @@ $('#import-file').addEventListener('change', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && draft) closeSheet();
+  if (e.key === 'Escape' && !$('#overlay').hidden) closeSheet();
 });
 
 window.addEventListener('beforeinstallprompt', (e) => {
@@ -1135,7 +1149,8 @@ async function flushOutbox() {
         user_id: user.id,
         budget: settings.budget || 0,
         daily_limit: settings.dailyLimit || 0,
-        custom_categories: Object.assign({ v: 2 }, settings.cats),
+        // Anggaran dan tabungan ikut di kolom JSON yang sama supaya skema database tidak perlu diubah
+        custom_categories: Object.assign({ v: 2 }, settings.cats, { plans: settings.plans, savings: settings.savings }),
         opening_balance: settings.openingBalance || 0,
         theme: settings.theme || 'system',
         updated_at: new Date().toISOString()
@@ -1188,7 +1203,17 @@ async function pullAll() {
       if ('daily_limit' in srv[0]) settings.dailyLimit = Number(srv[0].daily_limit) || 0;
       if ('opening_balance' in srv[0]) settings.openingBalance = Math.max(0, Number(srv[0].opening_balance) || 0);
       // Kategori milik akun ini; akun baru (kolom kosong) mendapat kategori bawaan, bukan sisa akun lain
-      if ('custom_categories' in srv[0]) settings.cats = catsFromServer(srv[0].custom_categories);
+      if ('custom_categories' in srv[0]) {
+        const cc = srv[0].custom_categories || {};
+        settings.cats = catsFromServer(cc);
+        if (cc.plans) {
+          settings.plans = cleanPlans(cc.plans);
+          settings.savings = cleanSavings(cc.savings);
+        } else if (hasPlans()) {
+          outbox.settings = true; // ditulis versi lama aplikasi: pertahankan data lokal dan kirim ulang
+          saveOutbox();
+        }
+      }
       settings.theme = srv[0].theme || 'system';
       store.save('kk.settings', settings);
       applyTheme();
@@ -1468,6 +1493,7 @@ function dailyCard() {
 
 // Petunjuk di form transaksi: sisa batas atau peringatan melebihi
 function updateLimitHint() {
+  categoryHint();
   const el = document.getElementById('f-limit');
   if (!el || !draft) return;
   const lim = settings.dailyLimit || 0;
@@ -1483,8 +1509,8 @@ function updateLimitHint() {
 }
 
 function dailyLimitCard() {
-  const suggest = settings.budget > 0
-    ? Math.floor(settings.budget / daysInMonth(currentMonthIndex()) / 1000) * 1000
+  const suggest = monthBudget(currentMonthIndex()) > 0
+    ? Math.floor(monthBudget(currentMonthIndex()) / daysInMonth(currentMonthIndex()) / 1000) * 1000
     : 0;
   return '<div class="card"><h2>Batas pengeluaran harian</h2>' +
     '<div class="muted small">Kamu diberi peringatan saat total pengeluaran satu hari melewati batas ini. Transaksi tetap bisa disimpan. Kosongkan atau isi 0 untuk menonaktifkan.</div>' +
